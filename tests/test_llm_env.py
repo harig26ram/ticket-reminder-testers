@@ -39,8 +39,8 @@ class LlmEnv(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         v = values(out)
         self.assertEqual(v["ANTHROPIC_BASE_URL"], "https://api.deepseek.com/anthropic")
-        self.assertEqual(v["ANTHROPIC_AUTH_TOKEN"], "sk-provider")
-        self.assertEqual(v["ANTHROPIC_API_KEY"], "")
+        self.assertEqual(v["ANTHROPIC_API_KEY"], "sk-provider")
+        self.assertEqual(v["ANTHROPIC_AUTH_TOKEN"], "")
         self.assertEqual(v["CLAUDE_CODE_OAUTH_TOKEN"], "<unset>")
         for name in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"):
             self.assertEqual(v[name], "provider-model")

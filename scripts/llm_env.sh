@@ -22,7 +22,11 @@ if [ -n "${LLM_BASE_URL:-}" ]; then
       echo "llm_base_url is set: put the provider's model name in the model input, not '${MODEL:-}'" >&2
       return 1 ;;
   esac
-  export ANTHROPIC_BASE_URL="${LLM_BASE_URL%/}" ANTHROPIC_AUTH_TOKEN="$LLM_API_KEY" ANTHROPIC_API_KEY=""
+  # x-api-key, not Authorization: Bearer. Claude Code sends ANTHROPIC_AUTH_TOKEN as
+  # "authorization: Bearer <key>" and ANTHROPIC_API_KEY as "x-api-key: <key>", never both.
+  # Some gateways (e.g. api.kilo.ai) accept only x-api-key and answer 401 INVALID_TOKEN to
+  # any non-empty authorization header; OpenRouter and Anthropic accept x-api-key too.
+  export ANTHROPIC_BASE_URL="${LLM_BASE_URL%/}" ANTHROPIC_API_KEY="$LLM_API_KEY" ANTHROPIC_AUTH_TOKEN=""
   unset CLAUDE_CODE_OAUTH_TOKEN
   # Claude Code also sends small background requests (titles, summaries) to its
   # "haiku" slot: the provider only knows MODEL, so every slot uses it
