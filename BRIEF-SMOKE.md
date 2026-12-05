@@ -24,6 +24,13 @@ fewer, well-chosen actions over many retries.
 - Budget: about 15 actions, then write the report. Stop earlier only if the app crashes twice.
 - Write everything under `results/<persona>/`. Nothing else.
 
+## Text input guidance (critical for this app)
+When filling a text field (e.g., Train number, Route name):
+1. **Scroll the target into view first** — if the label sits under the top app bar, swipe down so the field centre is visible on screen.
+2. **Tap the field centre** — then verify `focused=true` appears in the next `screen.py` dump before typing.
+3. **Type the text** — use `python3 scripts/android/type.py "text"`.
+4. **Verify the text landed** — check the next dump shows your typed value in the field's `text` property. If not, re-tap and retry once.
+
 ## What to check (adapt to your app)
 1. First launch and onboarding until the main screen.
 2. The persona's goal (personas.json, `goal`).
