@@ -139,7 +139,7 @@ def visit(*labels):
     time.sleep(.7)
 
 
-def create_route(number, day):
+def create_route(number, day, after_save=None, evidence_prefix="128"):
     visit("Add route", "Add Route")
     seek("Train number or name", substring=True)
     shell("input", "text", number)
@@ -152,9 +152,11 @@ def create_route(number, day):
         seek("Next month", "next", seconds=12)
     seek(str(day), seconds=12)
     seek("OK", "ok", "button1", seconds=12)
-    evidence(f"128-preview-{number}")
+    evidence(f"{evidence_prefix}-preview-{number}")
     seek("Save", seconds=30)
     seek("Check PNR", seconds=30, tap=False)
+    if after_save is not None:
+        after_save()
     visit("Back")
     seek("Routes", seconds=30, tap=False)
     seek(number, seconds=30, tap=False, substring=True, scroll="up")
@@ -212,19 +214,19 @@ def supply_missing_examples():
     seek("Routes", seconds=40, tap=False)
 
 
-def install_upgrade():
+def install_upgrade(target="1.2.9", evidence_prefix="128"):
     visit("Map")
     visit("Settings")
     seek("Check for updates", scroll="down", seconds=45)
-    seek("1.2.9", substring=True, tap=False)
-    evidence("128-update-offer")
+    seek(target, substring=True, tap=False)
+    evidence(f"{evidence_prefix}-update-offer")
     visit("Update")
     for step in range(8):
         time_limit = 150 if not step else 45
         until = time.monotonic() + time_limit
         while time.monotonic() < until:
             output = shell("dumpsys", "package", PACKAGE)
-            if "versionName=1.2.9" in output:
+            if re.search(rf"versionName={re.escape(target)}\s", output):
                 return
             try:
                 nodes = list(ET.fromstring(tree()).iter("node"))
@@ -253,7 +255,9 @@ def install_upgrade():
                 time.sleep(2)
                 continue
             break
-    assert "versionName=1.2.9" in shell("dumpsys", "package", PACKAGE), "Installer did not update the app"
+    assert re.search(rf"versionName={re.escape(target)}\s", shell("dumpsys", "package", PACKAGE)), (
+        f"Installer did not update the app to {target}"
+    )
 
 
 def ui_after():
