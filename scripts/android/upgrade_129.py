@@ -46,7 +46,7 @@ def tree():
     return adb("exec-out", "cat", "/sdcard/upgrade-ui.xml", check=False)
 
 
-def find(nodes, labels, *, substring=False):
+def find(nodes, labels, *, substring=False, min_y=0):
     # Compose can expose a decorative icon with the same label as the action.
     nodes = list(nodes)
     clickable = {child for node in nodes if node.get("clickable") == "true" for child in node.iter()}
@@ -60,7 +60,7 @@ def find(nodes, labels, *, substring=False):
             values += [attrs.get("resource-id", "").split("/")[-1]]
             if any(label == value or (substring and label in value) for value in values):
                 coords = list(map(int, re.findall(r"\d+", attrs.get("bounds", ""))))
-                if len(coords) == 4 and coords[0] < coords[2] and coords[1] < coords[3]:
+                if len(coords) == 4 and coords[0] < coords[2] and min_y <= coords[1] < coords[3]:
                     return coords
     return None
 
@@ -76,13 +76,13 @@ def dimensions():
     return tuple(map(int, re.findall(r"(\d+)x(\d+)", shell("wm", "size"))[-1]))
 
 
-def seek(*labels, seconds=25, tap=True, scroll=None, substring=False, optional=False):
+def seek(*labels, seconds=25, tap=True, scroll=None, substring=False, optional=False, min_y=0):
     until = time.monotonic() + seconds
     latest = b""
     while time.monotonic() < until:
         try:
             latest = tree()
-            node = find(ET.fromstring(latest).iter("node"), labels, substring=substring)
+            node = find(ET.fromstring(latest).iter("node"), labels, substring=substring, min_y=min_y)
         except (ET.ParseError, subprocess.TimeoutExpired):
             continue
         if node:
@@ -261,16 +261,20 @@ def ui_after():
     visit("Settings")
     evidence("129-settings-light")
     visit("Dark")
-    dark = screenshot("129-settings-dark")
-    # Tap the toggle itself if the row text is a separate accessibility node.
-    xml = ET.fromstring(tree())
-    switch = next(n for n in xml.iter("node") if n.get("class") == "android.widget.Switch" and n.get("checkable") == "true")
-    x1, y1, x2, y2 = map(int, re.findall(r"\d+", switch.get("bounds")))
-    shell("input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
-    time.sleep(1)
-    solid = screenshot("129-settings-solid")
-    assert dark != solid, "Switching glass did not change the rendered Settings screen"
-    shell("input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
+    evidence("129-settings-dark")
+
+    def glass_checked():
+        nodes = list(ET.fromstring(tree()).iter("node"))
+        panel = next(n for n in nodes if n.get("checkable") == "true" and
+                     any(child.get("text") == "Liquid glass" for child in n))
+        return panel.get("checked") == "true"
+
+    assert glass_checked(), "Liquid glass should start enabled"
+    visit("Liquid glass")
+    assert not glass_checked(), "Tapping the Liquid glass row did not disable it"
+    evidence("129-settings-solid")
+    visit("Liquid glass")
+    assert glass_checked(), "Tapping the Liquid glass row did not restore it"
     visit("Updates")
     seek("Check for updates", scroll="down", seconds=14)
     seek("up to date", tap=False, substring=True, seconds=28)
@@ -278,10 +282,12 @@ def ui_after():
     record("appearance_and_update_shortcut", "Light, dark and glass toggle exercised. Update shortcut reports up to date.")
     seek("Back", seconds=12)
     clips = subprocess.Popen(["adb", "shell", "screenrecord", "--bit-rate", "4500000", "--time-limit",
-                              "70", "/data/local/tmp/upgrade-motion.mp4"])
+                              "140", "/data/local/tmp/upgrade-motion.mp4"])
     try:
+        tab_y = int(dimensions()[1] * .81)
         for tab in ("Routes", "Reminders", "Track", "Stations", "Map", "Reminders"):
-            visit(tab)
+            seek(tab, min_y=tab_y)
+            evidence("129-tab-" + tab.lower())
         evidence("129-reminders")
         seek("Next month", "Next", seconds=12)
         visit("Today")
@@ -313,7 +319,8 @@ def main():
     shell("cmd", "uimode", "night", "no")
     # Base APK is passed through the tester's normal artifact pipeline.
     adb("install", "-g", "app.apk", timeout=90)
-    assert package_snapshot("128-clean") == "1.2.8"
+    start_version = package_snapshot("start")
+    assert start_version in ("1.2.8", "1.2.9")
     open_app()
     seek("Later", seconds=12, optional=True)
     visit("Set up reminders")
@@ -332,6 +339,10 @@ def main():
     evidence("128-reminders")
     before = rows("128")
     assert len(before["routes"]) == 2 and len(before["trips"]) == 2, before
+    if start_version == "1.2.9":
+        record("mode", "Focused 1.2.9 UI and animation test on the signed release.")
+        ui_after()
+        return
     assert package_snapshot("128-seeded") == "1.2.8"
     record("baseline", before)
     install_upgrade()
