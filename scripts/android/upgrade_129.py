@@ -364,11 +364,12 @@ def main():
     ui_after()
 
 
-try:
-    main()
-except Exception:
-    save("failure.txt", traceback.format_exc())
-    evidence("end-on-failure")
-    raise
-finally:
-    save("crash-log.txt", adb("logcat", "-d", "-b", "crash", check=False))
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        save("failure.txt", traceback.format_exc())
+        evidence("end-on-failure")
+        raise
+    finally:
+        save("crash-log.txt", adb("logcat", "-d", "-b", "crash", check=False))

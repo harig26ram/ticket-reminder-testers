@@ -260,7 +260,9 @@ jobs:
       - name: Decrypt APK
         env: { ARTIFACT_PASSPHRASE: "${{ secrets.ARTIFACT_PASSPHRASE }}" }
         run: openssl enc -d -aes-256-cbc -pbkdf2 -in app.apk.enc -out app.apk -pass env:ARTIFACT_PASSPHRASE
-      - run: python3 -m py_compile scripts/android/upgrade_129.py
+      - run: |
+          python3 -m pip install --quiet pillow
+          python3 -m py_compile scripts/android/upgrade_129.py scripts/android/ui_regressions_1210.py
 
       # The emulator resolves DNS through the host (-dns-server 127.0.0.1):
       # dnsmasq answers 0.0.0.0 for blocked hosts, iptables drops their real IPs.
@@ -361,7 +363,7 @@ jobs:
           ram-size: 4096M
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
-          script: python3 -u scripts/android/upgrade_129.py
+          script: python3 -u scripts/android/ui_regressions_1210.py
 
       # Counts, durations, hashes and step ids only: no text of the app, no typed text
       - name: Replays, public (replay_traces)
