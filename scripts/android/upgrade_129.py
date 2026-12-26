@@ -1,0 +1,301 @@
+"""Exercise the published Android APKs on the mobile-agent-testers emulator."""
+import hashlib
+import json
+import re
+import sqlite3
+import subprocess
+import time
+import traceback
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PACKAGE = "com.ticketreminder"
+ROOT = Path("results/upgrade")
+ROOT.mkdir(parents=True, exist_ok=True)
+REPORT = ROOT / "checks.json"
+checks = {}
+
+
+def adb(*args, check=True, timeout=30):
+    return subprocess.run(["adb", *args], check=check, timeout=timeout, capture_output=True).stdout
+
+
+def shell(*args):
+    return adb("shell", *map(str, args)).decode(errors="replace")
+
+
+def save(name, data):
+    (ROOT / name).write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def record(name, value):
+    checks[name] = value
+    save("checks.json", json.dumps(checks, indent=2))
+    print(f"{name}: {value}", flush=True)
+
+
+def screenshot(name):
+    image = adb("exec-out", "screencap", "-p")
+    save(name + ".png", image)
+    return image
+
+
+def tree():
+    # The current device UI may briefly be busy during a screen transition.
+    adb("shell", "uiautomator", "dump", "/sdcard/upgrade-ui.xml", check=False, timeout=12)
+    return adb("exec-out", "cat", "/sdcard/upgrade-ui.xml", check=False)
+
+
+def find(nodes, labels, *, substring=False):
+    for label in labels:
+        for node in nodes:
+            attrs = node.attrib
+            if attrs.get("enabled") != "true":
+                continue
+            values = [attrs.get("text", ""), attrs.get("content-desc", "")]
+            values += [attrs.get("resource-id", "").split("/")[-1]]
+            if any(label == value or (substring and label in value) for value in values):
+                coords = list(map(int, re.findall(r"\d+", attrs.get("bounds", ""))))
+                if len(coords) == 4 and coords[0] < coords[2] and coords[1] < coords[3]:
+                    return coords
+    return None
+
+
+def swipe(direction):
+    x, y = dimensions()
+    low, high = int(y * .33), int(y * .77)
+    shell("input", "swipe", x // 2, *( (high, x // 2, low) if direction == "down"
+                                      else (low, x // 2, high) ), 370)
+
+
+def dimensions():
+    return tuple(map(int, re.findall(r"(\d+)x(\d+)", shell("wm", "size"))[-1]))
+
+
+def seek(*labels, seconds=25, tap=True, scroll=None, substring=False, optional=False):
+    until = time.monotonic() + seconds
+    latest = b""
+    while time.monotonic() < until:
+        try:
+            latest = tree()
+            node = find(ET.fromstring(latest).iter("node"), labels, substring=substring)
+        except (ET.ParseError, subprocess.TimeoutExpired):
+            continue
+        if node:
+            if tap:
+                left, top, right, bottom = node
+                shell("input", "tap", (left + right) // 2, (top + bottom) // 2)
+                time.sleep(.36)
+            return True
+        if scroll:
+            swipe(scroll)
+        else:
+            time.sleep(.4)
+    if optional:
+        return False
+    save("failed-ui.xml", latest)
+    screenshot("failed-ui")
+    raise AssertionError(f"Could not find {labels}")
+
+
+def evidence(name):
+    screenshot(name)
+    save(name + ".xml", tree())
+
+
+def package_snapshot(label):
+    info = shell("dumpsys", "package", PACKAGE)
+    alarms = shell("dumpsys", "alarm")
+    save(label + "-package.txt", info)
+    save(label + "-alarm.txt", alarms)
+    return re.search(r"versionName=(\S+)", info)[1]
+
+
+def rows(label):
+    directory = ROOT / (label + "-database")
+    directory.mkdir(exist_ok=True)
+    base = f"/data/user/0/{PACKAGE}/databases/booking.db"
+    for suffix in ("", "-wal"):
+        path = base + suffix
+        exists = shell("ls", path)
+        if exists.strip() == path:
+            (directory / ("booking.db" + suffix)).write_bytes(adb("exec-out", "cat", path))
+    with sqlite3.connect(directory / "booking.db") as db:
+        db.row_factory = sqlite3.Row
+        return {table: [dict(row) for row in db.execute(f"select * from {table} order by id")]
+                for table in ("routes", "trips")}
+
+
+def open_app():
+    shell("am", "start", "-n", PACKAGE + "/.MainActivity")
+
+
+def visit(*labels):
+    seek(*labels, seconds=28)
+    time.sleep(.7)
+
+
+def create_route(number, day):
+    visit("Add route", "Add Route")
+    seek("Train number or name", substring=True)
+    shell("input", "text", number)
+    time.sleep(2.5)
+    shell("input", "keyevent", "4")
+    seek("Route only", seconds=95, tap=False)
+    # Store a separate set of alerts for each route. Three months ahead keeps
+    # both general booking alert dates in the future in every calendar month.
+    seek("Choose journey date", scroll="down", seconds=45)
+    for _ in range(3):
+        seek("Next month", "next", seconds=12)
+    seek(str(day), seconds=12)
+    seek("OK", "ok", "button1", seconds=12)
+    evidence(f"128-preview-{number}")
+    seek("Save", seconds=30)
+    seek("Routes", seconds=30, tap=False)
+    seek(number, seconds=30, tap=False, substring=True, scroll="up")
+
+
+def install_upgrade():
+    visit("Map")
+    visit("Settings")
+    seek("Check for updates", scroll="down", seconds=45)
+    seek("1.2.9", substring=True, tap=False)
+    evidence("128-update-offer")
+    visit("Update")
+    for step in range(4):
+        time_limit = 150 if not step else 45
+        until = time.monotonic() + time_limit
+        while time.monotonic() < until:
+            output = shell("dumpsys", "package", PACKAGE)
+            if "versionName=1.2.9" in output:
+                return
+            try:
+                nodes = list(ET.fromstring(tree()).iter("node"))
+            except (ET.ParseError, subprocess.TimeoutExpired):
+                continue
+            for labels in (("Install", "install_button"),
+                           ("Settings",), ("Allow from this source",),
+                           ("Update",), ("Continue",)):
+                if not find(nodes, labels):
+                    continue
+                texts = " ".join(n.get("text", "") for n in nodes)
+                if labels == ("Settings",) and ("unknown" not in texts.lower() and "source" not in texts.lower()):
+                    continue
+                if labels == ("Update",) and "Update Available" not in texts and not any(
+                    "packageinstaller" in n.get("package", "") for n in nodes
+                ):
+                    continue
+                if "Couldn’t download or verify" in texts:
+                    raise AssertionError("The app could not download or verify the update")
+                evidence(f"install-{step}-{labels[0].replace(' ', '-')}")
+                seek(*labels, seconds=10)
+                if labels == ("Allow from this source",):
+                    shell("input", "keyevent", "4")
+                break
+            else:
+                time.sleep(2)
+                continue
+            break
+    assert "versionName=1.2.9" in shell("dumpsys", "package", PACKAGE), "Installer did not update the app"
+
+
+def ui_after():
+    visit("Map")
+    visit("Settings")
+    evidence("129-settings-light")
+    visit("Dark")
+    dark = screenshot("129-settings-dark")
+    # Tap the toggle itself if the row text is a separate accessibility node.
+    xml = ET.fromstring(tree())
+    switch = next(n for n in xml.iter("node") if n.get("class") == "android.widget.Switch" and n.get("checkable") == "true")
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", switch.get("bounds")))
+    shell("input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
+    time.sleep(1)
+    solid = screenshot("129-settings-solid")
+    assert dark != solid, "Switching glass did not change the rendered Settings screen"
+    shell("input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
+    visit("Updates")
+    seek("Check for updates", scroll="down", seconds=14)
+    seek("up to date", tap=False, substring=True, seconds=28)
+    evidence("129-up-to-date")
+    record("appearance_and_update_shortcut", "Light, dark and glass toggle exercised. Update shortcut reports up to date.")
+    seek("Back", seconds=12)
+    clips = subprocess.Popen(["adb", "shell", "screenrecord", "--bit-rate", "4500000", "--time-limit",
+                              "70", "/data/local/tmp/upgrade-motion.mp4"])
+    try:
+        for tab in ("Routes", "Reminders", "Track", "Stations", "Map", "Reminders"):
+            visit(tab)
+        evidence("129-reminders")
+        seek("Next month", "Next", seconds=12)
+        visit("Today")
+        seek("Show all", seconds=12)
+        visit("Routes")
+        evidence("129-routes-dark")
+        # Match a route card's own Track action, not the bottom navigation button.
+        nodes = list(ET.fromstring(tree()).iter("node"))
+        actions = [n for n in nodes if n.get("text") == "Track"]
+        if len(actions) > 1:
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", actions[0].get("bounds")))
+            shell("input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
+            time.sleep(8)
+            evidence("129-route-tracking")
+        record("navigation_motion", "Tab navigation and calendar month/day transitions exercised with animations enabled.")
+    finally:
+        shell("pkill", "-INT", "screenrecord")
+        clips.wait(timeout=20)
+        adb("pull", "/data/local/tmp/upgrade-motion.mp4", str(ROOT / "upgrade-motion.mp4"), check=False)
+
+
+def main():
+    adb("root")
+    adb("wait-for-device")
+    for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        shell("settings", "put", "global", setting, "1")
+        assert shell("settings", "get", "global", setting).strip() in ("1", "1.0")
+    shell("settings", "put", "system", "font_scale", "1.15")
+    shell("cmd", "uimode", "night", "no")
+    # Base APK is passed through the tester's normal artifact pipeline.
+    adb("install", "-g", "app.apk", timeout=90)
+    assert package_snapshot("128-clean") == "1.2.8"
+    open_app()
+    seek("Later", seconds=12, optional=True)
+    visit("Set up reminders")
+    seek("Continue", seconds=25, scroll="down")
+    seek("Get Started", seconds=25, scroll="down")
+    seek("Later", seconds=9, optional=True)
+    visit("Routes")
+    create_route("20602", 15)
+    create_route("20607", 18)
+    visit("Reminders")
+    evidence("128-reminders")
+    before = rows("128")
+    assert len(before["routes"]) == 2 and len(before["trips"]) == 2, before
+    assert package_snapshot("128-seeded") == "1.2.8"
+    record("baseline", before)
+    install_upgrade()
+    open_app()
+    seek("Routes", seconds=35, tap=False)
+    assert package_snapshot("129-upgraded") == "1.2.9"
+    record("upgrade", "Android installed 1.2.9 through the app's own Check for updates and system installer.")
+    after = rows("129")
+    save("129-rows.json", json.dumps(after, indent=2))
+    for table in ("routes", "trips"):
+        assert before[table] == after[table], f"{table} changed during upgrade"
+    record("retention", "Both routes, both trips and every stored reminder field are identical after the upgrade.")
+    visit("Routes")
+    for number in ("20602", "20607"):
+        seek(number, tap=False, substring=True)
+    visit("Reminders")
+    seek("All upcoming", substring=True, tap=False, scroll="down")
+    evidence("129-reminders-retained")
+    ui_after()
+
+
+try:
+    main()
+except Exception:
+    save("failure.txt", traceback.format_exc())
+    evidence("end-on-failure")
+    raise
+finally:
+    save("crash-log.txt", adb("logcat", "-d", "-b", "crash", check=False))
