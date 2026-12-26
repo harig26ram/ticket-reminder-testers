@@ -1,5 +1,4 @@
 """Exercise the published Android APKs on the mobile-agent-testers emulator."""
-import hashlib
 import json
 import re
 import sqlite3
@@ -117,7 +116,7 @@ def rows(label):
     base = f"/data/user/0/{PACKAGE}/databases/booking.db"
     for suffix in ("", "-wal"):
         path = base + suffix
-        exists = shell("ls", path)
+        exists = adb("shell", "ls", path, check=False).decode(errors="replace")
         if exists.strip() == path:
             (directory / ("booking.db" + suffix)).write_bytes(adb("exec-out", "cat", path))
     with sqlite3.connect(directory / "booking.db") as db:
@@ -141,7 +140,7 @@ def create_route(number, day):
     shell("input", "text", number)
     time.sleep(2.5)
     shell("input", "keyevent", "4")
-    seek("Route only", seconds=95, tap=False)
+    seek("ARRIVES", seconds=95, tap=False, substring=True)
     # Store a separate set of alerts for each route. Three months ahead keeps
     # both general booking alert dates in the future in every calendar month.
     seek("Choose journey date", scroll="down", seconds=45)
@@ -151,6 +150,8 @@ def create_route(number, day):
     seek("OK", "ok", "button1", seconds=12)
     evidence(f"128-preview-{number}")
     seek("Save", seconds=30)
+    seek("Check PNR", seconds=30, tap=False)
+    visit("Back")
     seek("Routes", seconds=30, tap=False)
     seek(number, seconds=30, tap=False, substring=True, scroll="up")
 
@@ -162,7 +163,7 @@ def install_upgrade():
     seek("1.2.9", substring=True, tap=False)
     evidence("128-update-offer")
     visit("Update")
-    for step in range(4):
+    for step in range(8):
         time_limit = 150 if not step else 45
         until = time.monotonic() + time_limit
         while time.monotonic() < until:
