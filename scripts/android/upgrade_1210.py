@@ -63,6 +63,14 @@ def verify_booking_from_calendar(number, status):
     visit("Back")
 
 
+def advance_onboarding(button, next_step):
+    for _ in range(3):
+        if seek(next_step, tap=False, seconds=6, optional=True):
+            return
+        seek(button, seconds=10, scroll="down", optional=True)
+    seek(next_step, tap=False, seconds=10)
+
+
 def main():
     adb("root")
     adb("wait-for-device")
@@ -74,8 +82,8 @@ def main():
     adb("install", "-g", "app.apk", timeout=90)
     assert package_snapshot("129-clean") == "1.2.9"
     open_app()
-    visit("Set up reminders")
-    seek("Continue", scroll="down")
+    advance_onboarding("Set up reminders", "Step 2 of 3")
+    advance_onboarding("Continue", "Step 3 of 3")
     seek("Get Started", scroll="down")
     seek("Later", seconds=9, optional=True)
     visit("Routes")
