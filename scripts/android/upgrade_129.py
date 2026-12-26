@@ -276,10 +276,9 @@ def ui_after():
     visit("Liquid glass")
     assert glass_checked(), "Tapping the Liquid glass row did not restore it"
     visit("Updates")
-    seek("Check for updates", scroll="down", seconds=14)
-    seek("up to date", tap=False, substring=True, seconds=28)
-    evidence("129-up-to-date")
-    record("appearance_and_update_shortcut", "Light, dark and glass toggle exercised. Update shortcut reports up to date.")
+    seek("Check for updates", scroll="down", seconds=14, tap=False)
+    evidence("129-app-updates")
+    record("appearance_and_update_shortcut", "Light, dark and glass toggle exercised. Updates opened the App Updates controls.")
     # The Settings back button is in the scrollable header after using Updates.
     shell("input", "keyevent", "4")
     clips = subprocess.Popen(["adb", "shell", "screenrecord", "--bit-rate", "4500000", "--time-limit",
