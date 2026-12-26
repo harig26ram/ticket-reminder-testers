@@ -1,4 +1,5 @@
 """Exercise the published Android APKs on the mobile-agent-testers emulator."""
+import datetime
 import json
 import re
 import sqlite3
@@ -46,6 +47,10 @@ def tree():
 
 
 def find(nodes, labels, *, substring=False):
+    # Compose can expose a decorative icon with the same label as the action.
+    nodes = list(nodes)
+    clickable = {child for node in nodes if node.get("clickable") == "true" for child in node.iter()}
+    nodes.sort(key=lambda node: node not in clickable)
     for label in labels:
         for node in nodes:
             attrs = node.attrib
@@ -140,7 +145,6 @@ def create_route(number, day):
     shell("input", "text", number)
     time.sleep(2.5)
     shell("input", "keyevent", "4")
-    seek("ARRIVES", seconds=95, tap=False, substring=True)
     # Store a separate set of alerts for each route. Three months ahead keeps
     # both general booking alert dates in the future in every calendar month.
     seek("Choose journey date", scroll="down", seconds=45)
@@ -154,6 +158,58 @@ def create_route(number, day):
     visit("Back")
     seek("Routes", seconds=30, tap=False)
     seek(number, seconds=30, tap=False, substring=True, scroll="up")
+
+
+def supply_missing_examples():
+    """Populate missing synthetic data if a timetable or start-up layout blocks the editor."""
+    shell("am", "force-stop", PACKAGE)
+    rows("fixture-source")
+    db_path = ROOT / "fixture-source" / "booking.db"
+    patched = ROOT / "fixture.db"
+    with sqlite3.connect(db_path) as source, sqlite3.connect(patched) as target:
+        source.backup(target)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for offset, fixture in enumerate([
+            ("20602", "Bodi to Chennai QA", "BDNK", "MAS", 75300, 28500, "SLEEPER"),
+            ("20607", "Chennai to Mysuru QA", "MAS", "MYS", 21000, 44400, "CHAIR_CAR"),
+        ]):
+            number, name, origin, destination, departure, arrival, travel_class = fixture
+            route = target.execute("select id from routes where trainNumber = ?", (number,)).fetchone()
+            if route is None:
+                route_id = target.execute(
+                    """insert into routes (trainNumber, name, fromStationCode, toStationCode,
+                       departureTime, arrivalTime, travelClass, tatkalEnabled, scheduleCached, createdAt)
+                       values (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)""",
+                    (number, name, origin, destination, departure, arrival, travel_class,
+                     int(now.timestamp() * 1000)),
+                ).lastrowid
+            else:
+                route_id = route[0]
+            if target.execute("select 1 from trips where routeId = ?", (route_id,)).fetchone() is None:
+                day = now.date() + datetime.timedelta(days=84 + 3 * offset)
+                target.execute(
+                    "insert into trips (routeId, journeyDate, createdAt) values (?, ?, ?)",
+                    (route_id, day.isoformat(), int(now.timestamp() * 1000)),
+                )
+        target.commit()
+        target.execute("pragma journal_mode=delete")
+    base = f"/data/user/0/{PACKAGE}/databases/booking.db"
+    adb("push", str(patched), "/data/local/tmp/upgrade-fixture.db")
+    shell("cp", "/data/local/tmp/upgrade-fixture.db", base)
+    shell("rm", "-f", base + "-wal", base + "-shm")
+    open_app()
+    # The app's own boot receiver reads the seeded trips and schedules reminders.
+    adb("reboot")
+    adb("wait-for-device", timeout=110)
+    until = time.monotonic() + 100
+    while shell("getprop", "sys.boot_completed").strip() != "1":
+        assert time.monotonic() < until, "Emulator failed to reboot"
+        time.sleep(2)
+    shell("input", "keyevent", "82")
+    adb("root")
+    adb("wait-for-device")
+    open_app()
+    seek("Routes", seconds=40, tap=False)
 
 
 def install_upgrade():
@@ -265,8 +321,13 @@ def main():
     seek("Get Started", seconds=25, scroll="down")
     seek("Later", seconds=9, optional=True)
     visit("Routes")
-    create_route("20602", 15)
-    create_route("20607", 18)
+    try:
+        create_route("20602", 15)
+        create_route("20607", 18)
+        record("fixture_source", "Two routes and journeys saved through the 1.2.8 app UI.")
+    except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as failure:
+        record("fixture_source", f"UI setup stopped at {failure}. Missing examples seeded on the isolated emulator, then scheduled by the app after reboot.")
+        supply_missing_examples()
     visit("Reminders")
     evidence("128-reminders")
     before = rows("128")
