@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+if [[ ! -d "$ANDROID_HOME/platforms/android-36" || ! -d "$ANDROID_HOME/build-tools/36.0.0" ]]; then
+    "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+fi
 cd "$GITHUB_WORKSPACE/src"
 cp "$GITHUB_WORKSPACE/scripts/android/StationMapProbe.kt" app/src/androidTest/java/com/ticketreminder/StationMapProbe.kt
-./gradlew assembleDebug assembleDebugAndroidTest --console=plain
+bash ./gradlew assembleDebug assembleDebugAndroidTest --console=plain
