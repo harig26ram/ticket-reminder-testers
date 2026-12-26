@@ -280,7 +280,8 @@ def ui_after():
     seek("up to date", tap=False, substring=True, seconds=28)
     evidence("129-up-to-date")
     record("appearance_and_update_shortcut", "Light, dark and glass toggle exercised. Update shortcut reports up to date.")
-    seek("Back", seconds=12)
+    # The Settings back button is in the scrollable header after using Updates.
+    shell("input", "keyevent", "4")
     clips = subprocess.Popen(["adb", "shell", "screenrecord", "--bit-rate", "4500000", "--time-limit",
                               "140", "/data/local/tmp/upgrade-motion.mp4"])
     try:
